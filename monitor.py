@@ -24,6 +24,7 @@ from urllib.parse import quote
 API_HOST = "api.cloudvps.reg.ru"
 TELEGRAM_HOST = "api.telegram.org"
 CLOUD_URL = "https://cloud.reg.ru/"
+CABINET_BUTTON = "Открыть личный кабинет"
 TIMEOUT = 15
 UPDATE_RETENTION_SECONDS = 24 * 3600
 STATE_FILE = Path("/data/last-alert")
@@ -169,16 +170,32 @@ class TelegramSettings:
             raise MonitorError("Укажите числовой TELEGRAM_CHAT_ID в .env.") from None
         return cls(bot_token, chat_id)
 
-    def send(self, body):
-        telegram_request(self.bot_token, "sendMessage", {
+    def send(self, body, *, button_text=None):
+        payload = {
             "chat_id": self.chat_id,
             "text": body,
             "link_preview_options": {"is_disabled": True},
-        })
+        }
+        if button_text is not None:
+            payload["parse_mode"] = "HTML"
+            payload["reply_markup"] = {"inline_keyboard": [[{
+                "text": button_text,
+                "url": CLOUD_URL,
+                "style": "success",
+            }]]}
+        telegram_request(self.bot_token, "sendMessage", payload)
 
 
-def rubles(value):
-    return f"{value:.2f}".replace(".", ",") + " ₽"
+def rubles(value, *, group_thousands=False):
+    amount = f"{value:,.2f}" if group_thousands else f"{value:.2f}"
+    return amount.replace(",", "\u202f").replace(".", ",") + " ₽"
+
+
+def render_telegram_card(title, value, description):
+    return (
+        f"<b>{escape(title)}</b>\n\n"
+        f"<blockquote><b>{escape(value)}</b>\n{escape(description)}</blockquote>"
+    )
 
 
 def handle_telegram_update(token, telegram, update):
@@ -192,12 +209,18 @@ def handle_telegram_update(token, telegram, update):
         return
 
     try:
-        balance = rubles(fetch_balance(token))
+        balance = rubles(fetch_balance(token), group_thousands=True)
     except MonitorError as error:
         logging.warning("Команда /balance: %s", error)
-        telegram.send("Не удалось получить баланс Рег.облака. Попробуйте ещё раз.")
+        telegram.send(
+            render_telegram_card("Рег.облако", "Баланс сейчас недоступен", "Попробуйте ещё раз."),
+            button_text=CABINET_BUTTON,
+        )
     else:
-        telegram.send(f"Рег.облако\n\nТекущий баланс — {balance}.")
+        telegram.send(
+            render_telegram_card("Рег.облако", balance, "Текущий денежный остаток"),
+            button_text=CABINET_BUTTON,
+        )
         logging.info("Ответ на команду /balance принят Telegram.")
 
 
@@ -320,7 +343,14 @@ def check_and_alert(token, mail, threshold, reminder_seconds, state_file, *, tel
 
     if telegram is not None and reminder_due(telegram_state, reminder_seconds):
         try:
-            telegram.send(f"Баланс ниже порога\n\n{body}")
+            telegram.send(
+                render_telegram_card(
+                    "Баланс Рег.облака ниже порога",
+                    rubles(balance, group_thousands=True),
+                    f"Порог уведомлений — {rubles(threshold, group_thousands=True)}",
+                ),
+                button_text="Пополнить баланс",
+            )
         except MonitorError as error:
             errors.append(str(error))
         else:
@@ -383,7 +413,10 @@ def main():
             )
             logging.info("Пробное письмо принято SMTP-сервером.")
         elif args.test_telegram:
-            TelegramSettings.from_env().send("Рег.облако\n\nУведомления о балансе в Telegram подключены.")
+            TelegramSettings.from_env().send(
+                render_telegram_card("Рег.облако", "Telegram подключён", "Проверка уведомлений"),
+                button_text=CABINET_BUTTON,
+            )
             logging.info("Пробное сообщение принято Telegram.")
         else:
             telegram = None

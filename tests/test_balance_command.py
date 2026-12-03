@@ -41,7 +41,10 @@ class BalanceCommandTests(unittest.TestCase):
             monitor.handle_telegram_update("regcloud-token", self.telegram, telegram_update(10))
 
         fetch.assert_called_once_with("regcloud-token")
-        self.telegram.send.assert_called_once_with("Рег.облако\n\nТекущий баланс — 750,25 ₽.")
+        self.telegram.send.assert_called_once_with(
+            "<b>Рег.облако</b>\n\n<blockquote><b>750,25 ₽</b>\nТекущий денежный остаток</blockquote>",
+            button_text="Открыть личный кабинет",
+        )
 
     def test_balance_error_sends_retry_message_without_exception_details(self):
         with patch.object(monitor, "fetch_balance", side_effect=monitor.MonitorError("sensitive-detail")):

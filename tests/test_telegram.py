@@ -10,6 +10,37 @@ import monitor
 
 
 class TelegramTests(unittest.TestCase):
+    def test_styled_message_uses_html_and_green_cabinet_button(self):
+        settings = monitor.TelegramSettings("123456:example-token", 123456789)
+        text = "<b>Рег.облако</b>"
+
+        with patch.object(monitor, "telegram_request") as request:
+            settings.send(text, button_text="Открыть личный кабинет")
+
+        request.assert_called_once()
+        token, method, payload = request.call_args.args
+        self.assertEqual((token, method), ("123456:example-token", "sendMessage"))
+        self.assertEqual(payload["chat_id"], 123456789)
+        self.assertEqual(payload["text"], text)
+        self.assertEqual(payload["parse_mode"], "HTML")
+        self.assertEqual(payload["reply_markup"], {"inline_keyboard": [[{
+            "text": "Открыть личный кабинет",
+            "url": "https://cloud.reg.ru/",
+            "style": "success",
+        }]]})
+
+    def test_low_balance_telegram_alert_highlights_amount_and_threshold(self):
+        with tempfile.TemporaryDirectory() as directory:
+            state = Path(directory) / "last-alert"
+            telegram = Mock()
+            with patch.object(monitor, "fetch_balance", return_value=Decimal("750")):
+                monitor.check_and_alert("token", Mock(), Decimal("900"), 86400, state, telegram=telegram)
+
+        telegram.send.assert_called_once()
+        self.assertIn("<blockquote><b>750,00 ₽</b>", telegram.send.call_args.args[0])
+        self.assertIn("900,00 ₽", telegram.send.call_args.args[0])
+        self.assertEqual(telegram.send.call_args.kwargs["button_text"], "Пополнить баланс")
+
     def test_only_the_failed_channel_sends_again_on_retry(self):
         for failed_channel in ("email", "telegram"):
             with self.subTest(failed_channel=failed_channel), tempfile.TemporaryDirectory() as directory:
@@ -62,3 +93,5 @@ class TelegramTests(unittest.TestCase):
         payload = json.loads(body)
         self.assertEqual(payload["chat_id"], 123456789)
         self.assertEqual(payload["text"], "Баланс — 750 ₽")
+        self.assertNotIn("parse_mode", payload)
+        self.assertNotIn("reply_markup", payload)
