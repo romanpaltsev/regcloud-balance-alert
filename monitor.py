@@ -8,7 +8,7 @@ import smtplib
 import ssl
 import time
 from contextlib import closing, suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
 from email.errors import HeaderParseError
 from email.headerregistry import Address
@@ -17,9 +17,11 @@ from email.utils import formatdate, make_msgid
 from html import escape
 from pathlib import Path
 from string import Template
+from urllib.parse import quote
 
 
 API_HOST = "api.cloudvps.reg.ru"
+TELEGRAM_HOST = "api.telegram.org"
 CLOUD_URL = "https://cloud.reg.ru/"
 TIMEOUT = 15
 STATE_FILE = Path("/data/last-alert")
@@ -129,6 +131,50 @@ class MailSettings:
             raise MonitorError("Не удалось отправить письмо через SMTP.") from None
 
 
+def telegram_request(bot_token, method, payload):
+    try:
+        path = f"/bot{quote(bot_token, safe=':')}/{method}"
+        with closing(http.client.HTTPSConnection(TELEGRAM_HOST, timeout=TIMEOUT)) as api:
+            api.request("POST", path, body=json.dumps(payload).encode("utf-8"), headers={
+                "Content-Type": "application/json",
+            })
+            response = api.getresponse()
+            if response.status != 200:
+                raise MonitorError(f"Telegram Bot API вернул HTTP {response.status}.")
+            data = json.load(response)
+    except (OSError, http.client.HTTPException):
+        raise MonitorError("Не удалось подключиться к Telegram Bot API.") from None
+    except ValueError:
+        raise MonitorError("Telegram Bot API вернул некорректный ответ.") from None
+    if not isinstance(data, dict) or data.get("ok") is not True or "result" not in data:
+        raise MonitorError("Telegram Bot API отклонил запрос.")
+    return data["result"]
+
+
+@dataclass(frozen=True)
+class TelegramSettings:
+    bot_token: str = field(repr=False)
+    chat_id: int
+
+    @classmethod
+    def from_env(cls):
+        bot_token = required("TELEGRAM_BOT_TOKEN").strip()
+        if not bot_token:
+            raise MonitorError("Заполните TELEGRAM_BOT_TOKEN в .env.")
+        try:
+            chat_id = int(required("TELEGRAM_CHAT_ID"))
+        except ValueError:
+            raise MonitorError("Укажите числовой TELEGRAM_CHAT_ID в .env.") from None
+        return cls(bot_token, chat_id)
+
+    def send(self, body):
+        telegram_request(self.bot_token, "sendMessage", {
+            "chat_id": self.chat_id,
+            "text": body,
+            "link_preview_options": {"is_disabled": True},
+        })
+
+
 def rubles(value):
     return f"{value:.2f}".replace(".", ",") + " ₽"
 
@@ -147,46 +193,74 @@ def render_email(*, title, description, label, value, note, action):
     return template.substitute({name: escape(text) for name, text in fields.items()})
 
 
-def check_and_alert(token, mail, threshold, reminder_seconds, state_file):
-    balance = fetch_balance(token)
-    amount = rubles(balance)
-    logging.info("Баланс Рег.облако — %s.", amount)
-    if balance >= threshold:
-        state_file.unlink(missing_ok=True)
-        return
-
+def reminder_due(state_file, reminder_seconds):
     try:
         last_sent = int(state_file.read_text())
     except FileNotFoundError:
-        last_sent = None
+        return True
     except ValueError:
-        logging.warning("Не удалось прочитать время последней отправки.")
-        last_sent = None
-    if last_sent is not None and 0 <= time.time() - last_sent < reminder_seconds:
+        logging.warning("Не удалось прочитать время последней отправки из %s.", state_file.name)
+        return True
+    return not 0 <= time.time() - last_sent < reminder_seconds
+
+
+def record_alert(state_file):
+    pending = state_file.with_name(f"{state_file.name}.tmp")
+    pending.write_text(str(int(time.time())))
+    pending.replace(state_file)
+
+
+def check_and_alert(token, mail, threshold, reminder_seconds, state_file, *, telegram=None):
+    balance = fetch_balance(token)
+    amount = rubles(balance)
+    logging.info("Баланс Рег.облако — %s.", amount)
+    telegram_state = state_file.with_name(f"{state_file.name}-telegram")
+    if balance >= threshold:
+        state_file.unlink(missing_ok=True)
+        telegram_state.unlink(missing_ok=True)
         return
 
     limit = rubles(threshold)
-    mail.send(
-        f"Рег.облако — на балансе {amount}",
+    body = (
         f"Денежный остаток в Рег.облако: {amount}.\n"
         f"Порог уведомления: {limit}.\n\n"
-        f"Пополнить баланс можно в личном кабинете {CLOUD_URL}\n",
-        html_body=render_email(
-            title="Баланс ниже порога",
-            description="Пополните счёт, чтобы на нём хватало средств для работы сервисов.",
-            label="Денежный остаток",
-            value=amount,
-            note=f"Порог уведомления — {limit}",
-            action="Пополнить баланс",
-        ),
+        f"Пополнить баланс можно в личном кабинете {CLOUD_URL}\n"
     )
-    pending = state_file.with_suffix(".tmp")
-    pending.write_text(str(int(time.time())))
-    pending.replace(state_file)
-    logging.info("Письмо о низком балансе принято SMTP-сервером.")
+    errors = []
+    if reminder_due(state_file, reminder_seconds):
+        try:
+            mail.send(
+                f"Рег.облако — на балансе {amount}",
+                body,
+                html_body=render_email(
+                    title="Баланс ниже порога",
+                    description="Пополните счёт, чтобы на нём хватало средств для работы сервисов.",
+                    label="Денежный остаток",
+                    value=amount,
+                    note=f"Порог уведомления — {limit}",
+                    action="Пополнить баланс",
+                ),
+            )
+        except MonitorError as error:
+            errors.append(str(error))
+        else:
+            record_alert(state_file)
+            logging.info("Письмо о низком балансе принято SMTP-сервером.")
+
+    if telegram is not None and reminder_due(telegram_state, reminder_seconds):
+        try:
+            telegram.send(f"Баланс ниже порога\n\n{body}")
+        except MonitorError as error:
+            errors.append(str(error))
+        else:
+            record_alert(telegram_state)
+            logging.info("Уведомление о низком балансе принято Telegram.")
+
+    if errors:
+        raise MonitorError(" ".join(errors))
 
 
-def monitor(token, mail):
+def monitor(token, mail, *, telegram=None):
     threshold = positive_setting("BALANCE_THRESHOLD", 1000, Decimal)
     interval = positive_setting("CHECK_INTERVAL_MINUTES", 1440, int) * 60
     reminder = positive_setting("REMINDER_INTERVAL_HOURS", 24, int) * 3600
@@ -198,7 +272,7 @@ def monitor(token, mail):
         while True:
             delay = interval
             try:
-                check_and_alert(token, mail, threshold, reminder, STATE_FILE)
+                check_and_alert(token, mail, threshold, reminder, STATE_FILE, telegram=telegram)
             except MonitorError as error:
                 logging.warning("%s", error)
                 delay = min(interval, 300)
@@ -210,6 +284,7 @@ def main():
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--check", action="store_true", help="просто вывести баланс")
     modes.add_argument("--test-email", action="store_true", help="отправить пробное письмо")
+    modes.add_argument("--test-telegram", action="store_true", help="отправить пробное сообщение в Telegram")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     try:
@@ -229,8 +304,17 @@ def main():
                 ),
             )
             logging.info("Пробное письмо принято SMTP-сервером.")
+        elif args.test_telegram:
+            TelegramSettings.from_env().send("Рег.облако\n\nУведомления о балансе в Telegram подключены.")
+            logging.info("Пробное сообщение принято Telegram.")
         else:
-            monitor(required("REGCLOUD_TOKEN"), MailSettings.from_env())
+            telegram = None
+            if os.getenv("TELEGRAM_BOT_TOKEN") or os.getenv("TELEGRAM_CHAT_ID"):
+                try:
+                    telegram = TelegramSettings.from_env()
+                except MonitorError as error:
+                    logging.warning("Настройка Telegram: %s", error)
+            monitor(required("REGCLOUD_TOKEN"), MailSettings.from_env(), telegram=telegram)
     except MonitorError as error:
         logging.error("%s", error)
         return 1
