@@ -1,7 +1,7 @@
 services:
   balance-alert:
     build: .
-    env_file: .env
+    env_file: ${BALANCE_ENV_FILE:-.env}
     init: true
     restart: unless-stopped
     read_only: true

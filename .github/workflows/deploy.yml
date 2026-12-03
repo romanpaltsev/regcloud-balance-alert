@@ -1,0 +1,32 @@
+name: Развёртывание
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: regcloud-balance-alert-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Развернуть сервис на 95.163.236.245
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.REGCLOUD_DEPLOY_SSH_KEY }}
+        run: |
+          umask 077
+          ssh_dir=$(mktemp -d)
+          trap 'rm -rf "$ssh_dir"' EXIT
+          printf '%s\n' "$DEPLOY_SSH_KEY" > "$ssh_dir/key"
+          printf '%s\n' '95.163.236.245 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMuhw+S9VfC496cZoSRu4kxLXlWtKfA34WOD9VFeSzqi' > "$ssh_dir/known_hosts"
+          ssh -T -i "$ssh_dir/key" -o IdentitiesOnly=yes -o BatchMode=yes \
+            -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$ssh_dir/known_hosts" \
+            -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 \
+            root@95.163.236.245 "$GITHUB_SHA"
