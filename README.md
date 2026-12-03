@@ -26,6 +26,8 @@ install -m 600 .env.example .env
 
 Создайте бота через [@BotFather](https://t.me/BotFather) и запишите его токен в `TELEGRAM_BOT_TOKEN`. Откройте личный чат с ботом и отправьте `/start`. В `TELEGRAM_CHAT_ID` укажите числовой `message.chat.id` из ответа метода [getUpdates](https://core.telegram.org/bots/api#getupdates). Для активного канала нужны обе переменные.
 
+Чтобы узнать свежий остаток, отправьте `/balance` в настроенном личном чате. Плановые проверки идут по своему расписанию.
+
 Проверить отправку без обращения к API баланса можно командой `docker compose run --rm balance-alert --test-telegram`.
 
 ## Проверка и запуск

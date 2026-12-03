@@ -17,6 +17,7 @@ from email.utils import formatdate, make_msgid
 from html import escape
 from pathlib import Path
 from string import Template
+from threading import Thread
 from urllib.parse import quote
 
 
@@ -24,6 +25,7 @@ API_HOST = "api.cloudvps.reg.ru"
 TELEGRAM_HOST = "api.telegram.org"
 CLOUD_URL = "https://cloud.reg.ru/"
 TIMEOUT = 15
+UPDATE_RETENTION_SECONDS = 24 * 3600
 STATE_FILE = Path("/data/last-alert")
 
 
@@ -179,6 +181,81 @@ def rubles(value):
     return f"{value:.2f}".replace(".", ",") + " ₽"
 
 
+def handle_telegram_update(token, telegram, update):
+    message = update.get("message") or {}
+    chat = message.get("chat") or {}
+    if (
+        chat.get("type") != "private"
+        or chat.get("id") != telegram.chat_id
+        or message.get("text") != "/balance"
+    ):
+        return
+
+    try:
+        balance = rubles(fetch_balance(token))
+    except MonitorError as error:
+        logging.warning("Команда /balance: %s", error)
+        telegram.send("Не удалось получить баланс Рег.облака. Попробуйте ещё раз.")
+    else:
+        telegram.send(f"Рег.облако\n\nТекущий баланс — {balance}.")
+        logging.info("Ответ на команду /balance принят Telegram.")
+
+
+def write_number(path, value):
+    pending = path.with_name(f"{path.name}.tmp")
+    pending.write_text(str(value))
+    pending.replace(path)
+
+
+def read_telegram_offset(offset_file):
+    try:
+        if time.time() - offset_file.stat().st_mtime < UPDATE_RETENTION_SECONDS:
+            return max(0, int(offset_file.read_text()))
+    except FileNotFoundError:
+        pass
+    except ValueError:
+        logging.warning("Не удалось прочитать номер последнего обновления Telegram.")
+    return 0
+
+
+def poll_telegram_updates(token, telegram, offset_file):
+    offset = read_telegram_offset(offset_file)
+    updates = telegram_request(telegram.bot_token, "getUpdates", {
+        "offset": offset,
+        "timeout": 10,
+        "allowed_updates": ["message"],
+    })
+    if not isinstance(updates, list):
+        raise MonitorError("Telegram Bot API вернул некорректный список обновлений.")
+
+    for update in updates:
+        update_id = update.get("update_id") if isinstance(update, dict) else None
+        if not isinstance(update_id, int):
+            raise MonitorError("В обновлении Telegram отсутствует числовой идентификатор.")
+        if update_id < offset:
+            continue
+        handle_telegram_update(token, telegram, update)
+        offset = update_id + 1
+        write_number(offset_file, offset)
+
+    if not updates:
+        offset_file.unlink(missing_ok=True)
+
+
+def serve_telegram_commands(token, telegram, offset_file):
+    ready = False
+    while True:
+        try:
+            poll_telegram_updates(token, telegram, offset_file)
+        except (MonitorError, OSError) as error:
+            logging.warning("Команды Telegram: %s", error)
+            time.sleep(5)
+        else:
+            if not ready:
+                logging.info("Telegram готов принимать команду /balance.")
+                ready = True
+
+
 def render_email(*, title, description, label, value, note, action):
     template = Template(Path(__file__).with_name("balance_email.html").read_text(encoding="utf-8"))
     fields = {
@@ -202,12 +279,6 @@ def reminder_due(state_file, reminder_seconds):
         logging.warning("Не удалось прочитать время последней отправки из %s.", state_file.name)
         return True
     return not 0 <= time.time() - last_sent < reminder_seconds
-
-
-def record_alert(state_file):
-    pending = state_file.with_name(f"{state_file.name}.tmp")
-    pending.write_text(str(int(time.time())))
-    pending.replace(state_file)
 
 
 def check_and_alert(token, mail, threshold, reminder_seconds, state_file, *, telegram=None):
@@ -244,7 +315,7 @@ def check_and_alert(token, mail, threshold, reminder_seconds, state_file, *, tel
         except MonitorError as error:
             errors.append(str(error))
         else:
-            record_alert(state_file)
+            write_number(state_file, int(time.time()))
             logging.info("Письмо о низком балансе принято SMTP-сервером.")
 
     if telegram is not None and reminder_due(telegram_state, reminder_seconds):
@@ -253,7 +324,7 @@ def check_and_alert(token, mail, threshold, reminder_seconds, state_file, *, tel
         except MonitorError as error:
             errors.append(str(error))
         else:
-            record_alert(telegram_state)
+            write_number(telegram_state, int(time.time()))
             logging.info("Уведомление о низком балансе принято Telegram.")
 
     if errors:
@@ -269,6 +340,13 @@ def monitor(token, mail, *, telegram=None):
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise MonitorError("С этим томом уже работает другой экземпляр сервиса.") from None
+        if telegram is not None:
+            Thread(
+                target=serve_telegram_commands,
+                args=(token, telegram, STATE_FILE.with_name("telegram-offset")),
+                name="telegram-commands",
+                daemon=True,
+            ).start()
         while True:
             delay = interval
             try:
