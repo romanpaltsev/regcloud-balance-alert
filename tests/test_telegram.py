@@ -32,14 +32,20 @@ class TelegramTests(unittest.TestCase):
     def test_low_balance_telegram_alert_highlights_amount_and_threshold(self):
         with tempfile.TemporaryDirectory() as directory:
             state = Path(directory) / "last-alert"
-            telegram = Mock()
+            telegram = monitor.TelegramSettings("123456:example-token", 123456789)
             with patch.object(monitor, "fetch_balance", return_value=Decimal("750")):
-                monitor.check_and_alert("token", Mock(), Decimal("900"), 86400, state, telegram=telegram)
+                with patch.object(monitor, "telegram_request") as request:
+                    monitor.check_and_alert("token", Mock(), Decimal("900"), 86400, state, telegram=telegram)
 
-        telegram.send.assert_called_once()
-        self.assertIn("<blockquote><b>750,00 ₽</b>", telegram.send.call_args.args[0])
-        self.assertIn("900,00 ₽", telegram.send.call_args.args[0])
-        self.assertEqual(telegram.send.call_args.kwargs["button_text"], "Пополнить баланс")
+        request.assert_called_once()
+        payload = request.call_args.args[2]
+        self.assertIn("<blockquote><b>750,00 ₽</b>", payload["text"])
+        self.assertIn("900,00 ₽", payload["text"])
+        self.assertEqual(payload["reply_markup"]["inline_keyboard"][0][0], {
+            "text": "Пополнить баланс",
+            "url": "https://cloud.reg.ru/panel/finance/refill-balance",
+            "style": "success",
+        })
 
     def test_only_the_failed_channel_sends_again_on_retry(self):
         for failed_channel in ("email", "telegram"):

@@ -24,6 +24,7 @@ from urllib.parse import quote
 API_HOST = "api.cloudvps.reg.ru"
 TELEGRAM_HOST = "api.telegram.org"
 CLOUD_URL = "https://cloud.reg.ru/"
+CLOUD_TOP_UP_URL = "https://cloud.reg.ru/panel/finance/refill-balance"
 CABINET_BUTTON = "Открыть личный кабинет"
 TIMEOUT = 15
 UPDATE_RETENTION_SECONDS = 24 * 3600
@@ -170,7 +171,7 @@ class TelegramSettings:
             raise MonitorError("Укажите числовой TELEGRAM_CHAT_ID в .env.") from None
         return cls(bot_token, chat_id)
 
-    def send(self, body, *, button_text=None):
+    def send(self, body, *, button_text=None, button_url=CLOUD_URL):
         payload = {
             "chat_id": self.chat_id,
             "text": body,
@@ -180,7 +181,7 @@ class TelegramSettings:
             payload["parse_mode"] = "HTML"
             payload["reply_markup"] = {"inline_keyboard": [[{
                 "text": button_text,
-                "url": CLOUD_URL,
+                "url": button_url,
                 "style": "success",
             }]]}
         telegram_request(self.bot_token, "sendMessage", payload)
@@ -350,6 +351,7 @@ def check_and_alert(token, mail, threshold, reminder_seconds, state_file, *, tel
                     f"Порог уведомлений — {rubles(threshold, group_thousands=True)}",
                 ),
                 button_text="Пополнить баланс",
+                button_url=CLOUD_TOP_UP_URL,
             )
         except MonitorError as error:
             errors.append(str(error))
