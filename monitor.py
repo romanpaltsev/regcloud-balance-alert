@@ -187,8 +187,8 @@ def check_and_alert(token, mail, threshold, reminder_seconds, state_file):
 
 
 def monitor(token, mail):
-    threshold = positive_setting("BALANCE_THRESHOLD", 500, Decimal)
-    interval = positive_setting("CHECK_INTERVAL_MINUTES", 60, int) * 60
+    threshold = positive_setting("BALANCE_THRESHOLD", 1000, Decimal)
+    interval = positive_setting("CHECK_INTERVAL_MINUTES", 1440, int) * 60
     reminder = positive_setting("REMINDER_INTERVAL_HOURS", 24, int) * 3600
     with STATE_FILE.with_suffix(".lock").open("a") as lock:
         try:
