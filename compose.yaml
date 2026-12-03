@@ -2,11 +2,21 @@ services:
   balance-alert:
     build: .
     env_file: ${BALANCE_ENV_FILE:-.env}
+    environment:
+      BALANCE_READY_FILE: /run/balance-alert/ready
     init: true
     restart: unless-stopped
     read_only: true
     volumes:
       - alert-state:/data
+    tmpfs:
+      - /run/balance-alert:mode=0700,uid=10001,gid=10001
+    healthcheck:
+      test: ["CMD", "test", "-f", "/run/balance-alert/ready"]
+      interval: 2s
+      timeout: 2s
+      retries: 5
+      start_period: 5s
     logging:
       options:
         max-size: "5m"

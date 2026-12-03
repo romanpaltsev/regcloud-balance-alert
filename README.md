@@ -46,7 +46,7 @@ docker compose run --rm balance-alert --test-email
 ### 3. Запустить сервис
 
 ```bash
-docker compose up -d
+docker compose up -d --wait --wait-timeout 30
 docker compose logs -f balance-alert
 ```
 
@@ -114,5 +114,7 @@ python3 -m unittest discover -s tests -v
 Деплой запускается после успешных проверок при push в `main` или при ручном запуске для этой ветки.
 
 Workflow подключается к подготовленному серверу по SSH. Сервер вызывает команду `/usr/local/sbin/deploy-regcloud-balance-alert`, установленную из [`deploy/deploy.sh`](deploy/deploy.sh). Скрипт получает актуальный коммит, собирает образ и проверяет настройки из `/srv/regcloud-balance-alert/.env`. Если обязательных значений не хватает, скрипт перечисляет их имена и пропускает запуск нового контейнера. После заполнения полей запустите workflow повторно.
+
+После запуска контейнера Compose ждёт статус `healthy` до 30 секунд. Сервис подтверждает готовность, когда загрузил настройки, получил блокировку тома и запустил обработчик Telegram, если он включён. Статус можно посмотреть командой `docker compose ps balance-alert`.
 
 На сервере развёртывания задано `COMPOSE_FILE=compose.yaml:compose.host.yaml`, чтобы контейнер использовал IPv6 хоста для доступа к Telegram. Базовый `compose.yaml` использует обычную сеть проекта. [Сетевой режим host в Docker](https://docs.docker.com/engine/network/drivers/host/)

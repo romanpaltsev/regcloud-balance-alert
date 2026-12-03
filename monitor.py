@@ -379,6 +379,9 @@ def monitor(token, mail, *, telegram=None):
                 name="telegram-commands",
                 daemon=True,
             ).start()
+        ready_file = os.getenv("BALANCE_READY_FILE")
+        if ready_file:
+            Path(ready_file).touch()
         while True:
             delay = interval
             try:
