@@ -1,6 +1,8 @@
 name: Развёртывание
 
 on:
+  pull_request:
+    branches: [main]
   push:
     branches: [main]
   workflow_dispatch:
@@ -8,12 +10,35 @@ on:
 permissions: {}
 
 concurrency:
-  group: regcloud-balance-alert-production
-  cancel-in-progress: false
+  group: regcloud-balance-alert-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  checks:
+    name: Тесты и проверка Compose
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+      - name: Запустить тесты
+        run: python3 -m unittest discover -s tests -v
+      - name: Проверить конфигурации Compose
+        env:
+          BALANCE_ENV_FILE: /dev/null
+        run: |
+          docker compose --env-file /dev/null -f compose.yaml config --quiet
+          docker compose --env-file /dev/null -f compose.yaml -f compose.host.yaml config --quiet
+
   deploy:
-    if: github.ref == 'refs/heads/main'
+    needs: checks
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
