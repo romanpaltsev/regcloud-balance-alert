@@ -1,0 +1,3 @@
+services:
+  balance-alert:
+    network_mode: host

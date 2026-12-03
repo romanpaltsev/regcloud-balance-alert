@@ -48,4 +48,6 @@ Workflow «Развёртывание» запускается при push в `m
 
 Рабочий файл `/srv/regcloud-balance-alert/.env` хранится на сервере. Для Яндекс Почты задайте `SMTP_HOST=smtp.yandex.ru`, `SMTP_PORT=465` и `SMTP_TLS=ssl`. В `SMTP_USER` укажите полный адрес ящика, в `SMTP_PASSWORD` — пароль приложения для Почты, в `MAIL_FROM` — адрес отправителя, в `MAIL_TO` — получателя. [Настройка Яндекс Почты](https://www.yandex.ru/support/yandex-360/customers/mail/ru/mail-clients/others)
 
+На `95.163.236.245` задан `COMPOSE_FILE=compose.yaml:compose.host.yaml`, чтобы контейнер использовал IPv6 хоста для доступа к Telegram. Для остальных установок `compose.yaml` использует обычную сеть проекта. [Сетевой режим host в Docker](https://docs.docker.com/engine/network/drivers/host/)
+
 Если обязательные поля пока пусты, workflow собирает образ и выводит список этих полей. После заполнения серверного `.env` повторите запуск workflow, чтобы активировать сервис.
