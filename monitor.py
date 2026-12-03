@@ -281,7 +281,6 @@ def serve_telegram_commands(token, telegram, offset_file):
 
 
 def render_email(*, title, description, label, value, note, action):
-    template = Template(Path(__file__).with_name("balance_email.html").read_text(encoding="utf-8"))
     fields = {
         "title": title,
         "description": description,
@@ -291,7 +290,11 @@ def render_email(*, title, description, label, value, note, action):
         "action": action,
         "url": CLOUD_URL,
     }
-    return template.substitute({name: escape(text) for name, text in fields.items()})
+    try:
+        template = Template(Path(__file__).with_name("balance_email.html").read_text(encoding="utf-8"))
+        return template.substitute({name: escape(text) for name, text in fields.items()})
+    except (OSError, KeyError, ValueError):
+        raise MonitorError("Не удалось подготовить HTML-шаблон письма.") from None
 
 
 def reminder_due(state_file, reminder_seconds):
@@ -305,59 +308,60 @@ def reminder_due(state_file, reminder_seconds):
     return not 0 <= time.time() - last_sent < reminder_seconds
 
 
-def check_and_alert(token, mail, threshold, reminder_seconds, state_file, *, telegram=None):
-    balance = fetch_balance(token)
+def send_mail_alert(mail, balance, threshold):
     amount = rubles(balance)
-    logging.info("Баланс Рег.облако — %s.", amount)
-    telegram_state = state_file.with_name(f"{state_file.name}-telegram")
-    if balance >= threshold:
-        state_file.unlink(missing_ok=True)
-        telegram_state.unlink(missing_ok=True)
-        return
-
     limit = rubles(threshold)
     body = (
         f"Денежный остаток в Рег.облако: {amount}.\n"
         f"Порог уведомления: {limit}.\n\n"
         f"Пополнить баланс можно в личном кабинете {CLOUD_URL}\n"
     )
-    errors = []
-    if reminder_due(state_file, reminder_seconds):
-        try:
-            mail.send(
-                f"Рег.облако — на балансе {amount}",
-                body,
-                html_body=render_email(
-                    title="Баланс ниже порога",
-                    description="Пополните счёт, чтобы на нём хватало средств для работы сервисов.",
-                    label="Денежный остаток",
-                    value=amount,
-                    note=f"Порог уведомления — {limit}",
-                    action="Пополнить баланс",
-                ),
-            )
-        except MonitorError as error:
-            errors.append(str(error))
-        else:
-            write_number(state_file, int(time.time()))
-            logging.info("Письмо о низком балансе принято SMTP-сервером.")
+    mail.send(
+        f"Рег.облако — на балансе {amount}",
+        body,
+        html_body=render_email(
+            title="Баланс ниже порога",
+            description="Пополните счёт, чтобы на нём хватало средств для работы сервисов.",
+            label="Денежный остаток",
+            value=amount,
+            note=f"Порог уведомления — {limit}",
+            action="Пополнить баланс",
+        ),
+    )
+    logging.info("Письмо о низком балансе принято SMTP-сервером.")
 
-    if telegram is not None and reminder_due(telegram_state, reminder_seconds):
+
+def send_telegram_alert(telegram, balance, threshold):
+    telegram.send(
+        render_telegram_card(
+            "Баланс Рег.облака ниже порога",
+            rubles(balance, group_thousands=True),
+            f"Порог уведомлений — {rubles(threshold, group_thousands=True)}",
+        ),
+        button_text="Пополнить баланс",
+        button_url=CLOUD_TOP_UP_URL,
+    )
+    logging.info("Уведомление о низком балансе принято Telegram.")
+
+
+def check_and_alert(token, mail, threshold, reminder_seconds, state_file, *, telegram=None):
+    balance = fetch_balance(token)
+    logging.info("Баланс Рег.облако — %s.", rubles(balance))
+    telegram_state = state_file.with_name(f"{state_file.name}-telegram")
+    channels = (
+        ("Почта", state_file, mail, send_mail_alert),
+        ("Telegram", telegram_state, telegram, send_telegram_alert),
+    )
+    errors = []
+    for channel, channel_state, sender, send_alert in channels:
         try:
-            telegram.send(
-                render_telegram_card(
-                    "Баланс Рег.облака ниже порога",
-                    rubles(balance, group_thousands=True),
-                    f"Порог уведомлений — {rubles(threshold, group_thousands=True)}",
-                ),
-                button_text="Пополнить баланс",
-                button_url=CLOUD_TOP_UP_URL,
-            )
-        except MonitorError as error:
-            errors.append(str(error))
-        else:
-            write_number(telegram_state, int(time.time()))
-            logging.info("Уведомление о низком балансе принято Telegram.")
+            if balance >= threshold:
+                channel_state.unlink(missing_ok=True)
+            elif sender is not None and reminder_due(channel_state, reminder_seconds):
+                send_alert(sender, balance, threshold)
+                write_number(channel_state, int(time.time()))
+        except (MonitorError, OSError) as error:
+            errors.append(f"{channel} — {error}")
 
     if errors:
         raise MonitorError(" ".join(errors))
