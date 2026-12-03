@@ -1,0 +1,16 @@
+services:
+  balance-alert:
+    build: .
+    env_file: .env
+    init: true
+    restart: unless-stopped
+    read_only: true
+    volumes:
+      - alert-state:/data
+    logging:
+      options:
+        max-size: "5m"
+        max-file: "2"
+
+volumes:
+  alert-state:
